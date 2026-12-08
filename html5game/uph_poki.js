@@ -92,24 +92,25 @@ function poki_rewarded_break_raw(fn) {
     poki_run_ad_break(function() { return window.PokiSDK.rewardedBreak(); }, fn);
 }
 
-// The GameMaker build stores the coach's currency on the persistent master
-// object. Return false when that runtime object is unavailable.
-function poki_grant_coins_raw(amount) {
-    if (typeof GetWithArray !== "function" || typeof YYASSET_REF !== "function") return false;
+// Apply a finite integer adjustment to the coach's currency. Removals are
+// capped at the current balance, so the balance cannot become negative.
+function poki_adjust_coins_raw(amount) {
+    if (!Number.isSafeInteger(amount) || amount === 0 ||
+        typeof GetWithArray !== "function" || typeof YYASSET_REF !== "function") return false;
 
     try {
         var masters = GetWithArray(YYASSET_REF(0x00000062));
         if (!masters) return false;
-        var granted = false;
+        var adjusted = false;
         for (var id in masters) {
             if (!Object.prototype.hasOwnProperty.call(masters, id)) continue;
             var master = masters[id];
             if (master && typeof master.gmlcoach_credit === "number") {
-                master.gmlcoach_credit += amount;
-                granted = true;
+                master.gmlcoach_credit = Math.max(0, master.gmlcoach_credit + amount);
+                adjusted = true;
             }
         }
-        return granted;
+        return adjusted;
     } catch (error) {
         return false;
     }
@@ -123,31 +124,49 @@ function poki_install_quick_settings() {
         if (!document.body || document.getElementById("poki-quick-settings")) return;
 
         var style = document.createElement("style");
-        style.textContent = "#poki-quick-settings{position:fixed;z-index:2147483647;top:16px;right:16px;width:250px;padding:14px;background:rgba(18,20,30,.97);color:#fff;border:2px solid #fff;border-radius:8px;box-shadow:0 4px 18px #000;display:none;font:14px/1.4 Arial,sans-serif}#poki-quick-settings.open{display:block}#poki-quick-settings h2{font-size:16px;margin:0 0 12px}#poki-quick-settings label{display:flex;align-items:center;gap:9px;margin:10px 0;cursor:pointer}#poki-quick-settings input{width:18px;height:18px;accent-color:#58c46b}#poki-quick-settings .hint{font-size:11px;color:#c5c8d0;margin-top:10px}#poki-quick-settings .status{min-height:16px;font-size:12px;color:#9be7a5}#poki-quick-settings button{float:right;background:#303748;color:#fff;border:1px solid #aeb4c2;border-radius:4px;padding:4px 9px;cursor:pointer}";
+        style.textContent = "#poki-quick-settings{position:fixed;z-index:2147483647;top:16px;right:16px;width:270px;padding:14px;background:rgba(18,20,30,.97);color:#fff;border:2px solid #fff;border-radius:8px;box-shadow:0 4px 18px #000;display:none;font:14px/1.4 Arial,sans-serif}#poki-quick-settings.open{display:block}#poki-quick-settings h2{font-size:16px;margin:0 0 12px}#poki-quick-settings label{display:flex;align-items:center;gap:9px;margin:10px 0;cursor:pointer}#poki-quick-settings input[type=checkbox]{width:18px;height:18px;accent-color:#58c46b}#poki-quick-settings input[type=number]{box-sizing:border-box;width:100%;margin:4px 0 8px;padding:7px;background:#fff;color:#111;border:1px solid #9298a5;border-radius:4px}#poki-quick-settings .hint{font-size:11px;color:#c5c8d0;margin-top:10px}#poki-quick-settings .status{min-height:16px;font-size:12px;color:#9be7a5}#poki-quick-settings button{background:#303748;color:#fff;border:1px solid #aeb4c2;border-radius:4px;padding:5px 9px;cursor:pointer}#poki-quick-settings .close{float:right}#poki-quick-settings .coin-actions{display:flex;gap:8px;margin-bottom:10px}";
         document.head.appendChild(style);
 
         var panel = document.createElement("section");
         panel.id = "poki-quick-settings";
         panel.setAttribute("role", "dialog");
         panel.setAttribute("aria-label", "Quick settings");
-        panel.innerHTML = '<button type="button" id="poki-quick-close" aria-label="Close">Close</button><h2>Quick settings</h2><label><input id="poki-ads-toggle" type="checkbox"> Ads enabled</label><label><input id="poki-coins-toggle" type="checkbox"> Coin bonus (+1,000)</label><div id="poki-quick-status" class="status" aria-live="polite"></div><div class="hint">Press Right Shift to open or close</div>';
+        panel.innerHTML = '<button type="button" class="close" id="poki-quick-close" aria-label="Close">Close</button><h2>Quick settings</h2><label><input id="poki-ads-toggle" type="checkbox"> Ads enabled</label><label><input id="poki-coins-toggle" type="checkbox"> Coin bonus (+1,000)</label><label for="poki-coin-amount">Custom coin amount</label><input id="poki-coin-amount" type="number" min="1" step="1" value="1000" inputmode="numeric"><div class="coin-actions"><button type="button" id="poki-coins-add">Add coins</button><button type="button" id="poki-coins-remove">Remove coins</button></div><div id="poki-quick-status" class="status" aria-live="polite"></div><div class="hint">Press Right Shift to open or close</div>';
         document.body.appendChild(panel);
 
         var adsToggle = document.getElementById("poki-ads-toggle");
         var coinsToggle = document.getElementById("poki-coins-toggle");
+        var coinAmount = document.getElementById("poki-coin-amount");
         var status = document.getElementById("poki-quick-status");
         adsToggle.checked = poki_ads_are_enabled();
         adsToggle.addEventListener("change", function() {
             poki_set_ads_enabled(adsToggle.checked);
             status.textContent = adsToggle.checked ? "Ads enabled." : "Ads disabled.";
         });
-        coinsToggle.addEventListener("change", function() {
-            if (coinsToggle.checked) {
-                var success = poki_grant_coins_raw(1000);
-                status.textContent = success ? "Added 1,000 coins." : "Could not access the game currency right now.";
+
+        function adjustCoins(direction) {
+            var amount = Number(coinAmount.value);
+            if (!Number.isSafeInteger(amount) || amount < 1) {
+                status.textContent = "Enter a whole number greater than zero.";
+                coinAmount.focus();
+                return;
             }
-            // This is an action switch, not an ongoing multiplier.
+            var succeeded = poki_adjust_coins_raw(direction * amount);
+            status.textContent = succeeded
+                ? (direction > 0 ? "Added " : "Removed ") + amount.toLocaleString() + " coins."
+                : "Could not access the game currency right now.";
+        }
+
+        coinsToggle.addEventListener("change", function() {
+            if (coinsToggle.checked) adjustCoins(1);
+            // Treat the toggle as a one-shot action, not an ongoing multiplier.
             coinsToggle.checked = false;
+        });
+        document.getElementById("poki-coins-add").addEventListener("click", function() {
+            adjustCoins(1);
+        });
+        document.getElementById("poki-coins-remove").addEventListener("click", function() {
+            adjustCoins(-1);
         });
         document.getElementById("poki-quick-close").addEventListener("click", function() {
             panel.classList.remove("open");
