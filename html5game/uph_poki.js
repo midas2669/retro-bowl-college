@@ -10,8 +10,8 @@ function poki_init_raw() {
 ///~
 function poki_script_closure_raw(self, other, script, custom) {
     return function(result) {
-        window.gml_Script_gmcallback_poki_closure(self, other, script, result, custom)
-    }
+        window.gml_Script_gmcallback_poki_closure(self, other, script, result, custom);
+    };
 }
 
 function poki_is_blocked() {
@@ -19,29 +19,77 @@ function poki_is_blocked() {
 }
 
 function poki_gameplay_start() {
-    if (PokiSDK) PokiSDK.gameplayStart();
+    if (window.PokiSDK) window.PokiSDK.gameplayStart();
 }
 
 function poki_gameplay_stop() {
-    if (PokiSDK) PokiSDK.gameplayStop();
+    if (window.PokiSDK) window.PokiSDK.gameplayStop();
 }
 
 function poki_happy_time(magnitude) {
-    if (PokiSDK) PokiSDK.happyTime(magnitude);
+    if (window.PokiSDK) window.PokiSDK.happyTime(magnitude);
+}
+
+// Ads are enabled by default to preserve the existing behavior. The game
+// settings UI can call poki_set_ads_enabled(false) to honor the player's choice.
+var POKI_ADS_ENABLED_KEY = "retroBowlCollege.adsEnabled";
+function poki_get_ads_enabled() {
+    try {
+        return window.localStorage.getItem(POKI_ADS_ENABLED_KEY) !== "false";
+    } catch (error) {
+        // Storage can be unavailable in private browsing or embedded contexts.
+        return true;
+    }
+}
+
+function poki_set_ads_enabled(enabled) {
+    var isEnabled = enabled === true || enabled === 1 || enabled === "true";
+    try {
+        window.localStorage.setItem(POKI_ADS_ENABLED_KEY, isEnabled ? "true" : "false");
+    } catch (error) {
+        // Keep the current-session choice even when persistent storage is blocked.
+    }
+    window.PokiAdsEnabled = isEnabled;
+    return isEnabled;
+}
+
+function poki_ads_are_enabled() {
+    if (typeof window.PokiAdsEnabled === "boolean") return window.PokiAdsEnabled;
+    window.PokiAdsEnabled = poki_get_ads_enabled();
+    return window.PokiAdsEnabled;
+}
+
+function poki_run_ad_break(requestBreak, fn) {
+    var called = false;
+    function finish(result) {
+        if (called) return;
+        called = true;
+        if (typeof fn === "function") fn(result);
+    }
+
+    if (!poki_ads_are_enabled() || !window.PokiSDK || typeof requestBreak !== "function") {
+        setTimeout(function() { finish(false); }, 0);
+        return;
+    }
+
+    try {
+        Promise.resolve(requestBreak()).then(
+            function() { finish(true); },
+            function() { finish(false); }
+        );
+    } catch (error) {
+        finish(false);
+    }
 }
 
 ///~
 function poki_commercial_break_raw(fn) {
-    if (PokiSDK) {
-        PokiSDK.commercialBreak().then(function() { fn(true); });
-    } else setTimeout(function() { fn(false); }, 0);
+    poki_run_ad_break(function() { return window.PokiSDK.commercialBreak(); }, fn);
 }
 
 ///~
 function poki_rewarded_break_raw(fn) {
-    if (PokiSDK) {
-        PokiSDK.rewardedBreak().then(fn);
-    } else setTimeout(function() { fn(false); }, 0);
+    poki_run_ad_break(function() { return window.PokiSDK.rewardedBreak(); }, fn);
 }
 
 /// https://yal.cc/gamemaker-html5-loading-bar-extended/
@@ -51,12 +99,12 @@ function poki_loadbar(ctx, width, height, total, current, image) {
     if (window.PokiSDK) { // if you have your own loadbar, just copy this block in there
         if (window.PokiSDK_loadState == 0) {
             window.PokiSDK_isLoading = 1;
-            PokiSDK.gameLoadingStart();
+            window.PokiSDK.gameLoadingStart();
         }
-        PokiSDK.gameLoadingProgress({ percentageDone: current/total });
+        window.PokiSDK.gameLoadingProgress({ percentageDone: current/total });
         if (current >= total && window.PokiSDK_loadState != 2) {
             window.PokiSDK_loadState = 2;
-            PokiSDK.gameLoadingFinished();
+            window.PokiSDK.gameLoadingFinished();
         }
     }
     
@@ -64,7 +112,7 @@ function poki_loadbar(ctx, width, height, total, current, image) {
         if (window.gml_Script_gmcallback_poki_loadbar) {
             return window.gml_Script_gmcallback_poki_loadbar(inst, null,
                 s, current, total,
-                width, height, image ? image.width : 0, image ? image.height : 0)
+                width, height, image ? image.width : 0, image ? image.height : 0);
         } else return undefined;
     }
     function getf(s, d) {
@@ -128,10 +176,9 @@ function poki_loadbar(ctx, width, height, total, current, image) {
 
 ///~
 function poki_get_team_raw() {
-	return PokiSDK.getURLParam('team');
+    return window.PokiSDK ? window.PokiSDK.getURLParam('team') : null;
 }
 
 function poki_set_team_raw(team) {
-	return window.parent.postMessage({type: 'RetroBowl_teamSwitch', content: { team }}, '*');
+    return window.parent.postMessage({type: 'RetroBowl_teamSwitch', content: { team: team }}, '*');
 }
-
